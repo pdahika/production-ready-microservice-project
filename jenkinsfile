@@ -1,0 +1,85 @@
+pipeline {
+    agent any
+
+    parameters {
+        choice(name: 'ENV', choices: ['dev', 'staging', 'prod'], description: 'Environment')
+        choice(name: 'ACTION', choices: ['plan', 'apply'], description: 'Terraform action')
+    }
+
+    environment {
+        TF_DIR = "environments/${params.ENV}"
+    }
+
+    stages {
+
+        stage("Checkout") {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage("Terraform Init") {
+            steps {
+                dir("${env.TF_DIR}") {
+                    sh "terraform init"
+                }
+            }
+        }
+
+        stage("Terraform Validate") {
+            steps {
+                dir("${env.TF_DIR}") {
+                    sh "terraform fmt -check"
+                    sh "terraform validate"
+                }
+            }
+        }
+
+        stage("Terraform Plan") {
+            steps {
+                dir("${env.TF_DIR}") {
+                    sh "terraform plan -var-file=terraform.tfvars"
+                }
+            }
+        }
+
+        stage("Approval Gate (PROD)") {
+            when {
+                expression { params.ENV == "prod" && params.ACTION == "apply" }
+            }
+            steps {
+                input message: "Apply Terraform changes in PROD?"
+            }
+        }
+
+        stage("Terraform Apply Infra") {
+            when {
+                expression { params.ACTION == "apply" }
+            }
+            steps {
+                dir("${env.TF_DIR}") {
+                    sh """
+                      terraform apply -auto-approve \
+                      -target=module.networking \
+                      -target=module.iam \
+                      -target=module.kms \
+                      -target=module.security \
+                      -target=module.eks \
+                      -target=module.ecr
+                    """
+                }
+            }
+        }
+
+        stage("Terraform Apply aws-auth") {
+            when {
+                expression { params.ACTION == "apply" }
+            }
+            steps {
+                dir("${env.TF_DIR}") {
+                    sh "terraform apply -auto-approve"
+                }
+            }
+        }
+    }
+}
